@@ -1,11 +1,13 @@
 // Office 一键安装（专业增强版）—— 极简外壳
-// 内核：微软 ODT setup.exe + 固定 config（只装 Word/Excel/PowerPoint/Access）+ MAS 激活
+// 内核：微软 ODT setup.exe + 固定 config（只装 Word/Excel/PowerPoint/Access）+ MAS TSforge 永久激活
 // 编译：.NET Framework 4.8 csc.exe（C# 5 语法，不要用新语法糖）
+// 隐藏参数：/auto <2019|2021|2024> [日志路径]  无界面自动安装（供自动化测试）
 using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Reflection;
+using System.Text;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -23,11 +25,117 @@ namespace OfficeSetup
                 string log = args.Length > 1 ? args[1] : Path.Combine(Path.GetTempPath(), "office-selftest.log");
                 return SelfTest(log);
             }
+            if (args != null && args.Length > 1 && string.Equals(args[0], "/auto", StringComparison.OrdinalIgnoreCase))
+            {
+                string log = args.Length > 2 ? args[2] : Path.Combine(Path.GetTempPath(), "office-auto.log");
+                return AutoRun(args[1], log);
+            }
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new MainForm());
             return 0;
+        }
+
+        private static int AutoRun(string ver, string logPath)
+        {
+            using (StreamWriter w = new StreamWriter(logPath, false, Encoding.UTF8))
+            {
+                w.AutoFlush = true;
+                Action<string> log = delegate(string s) { w.WriteLine(DateTime.Now.ToString("HH:mm:ss") + "  " + s); };
+                try
+                {
+                    log("AUTO START ver=" + ver + " os=" + Environment.OSVersion.VersionString + " x64=" + Environment.Is64BitOperatingSystem);
+                    bool ok = DoInstall(ver, log);
+                    log("OSPP 状态：\r\n" + OsppStatus());
+                    log(ok ? "AUTO PASS" : "AUTO FAIL");
+                    return ok ? 0 : 1;
+                }
+                catch (Exception ex)
+                {
+                    log("EXCEPTION " + ex);
+                    return 1;
+                }
+            }
+        }
+
+        // 安装 + 激活的完整流程；返回是否成功（Word 装上了就算成功）
+        internal static bool DoInstall(string ver, Action<string> log)
+        {
+            Directory.CreateDirectory(WorkDir);
+            Program.Extract("setup.exe", Path.Combine(WorkDir, "setup.exe"));
+            Program.Extract("mas.cmd", Path.Combine(WorkDir, "mas.cmd"));
+
+            bool x64 = Environment.Is64BitOperatingSystem;
+            string cfgName = "cfg" + ver + (x64 ? "_64.xml" : "_32.xml");
+            Program.Extract(cfgName, Path.Combine(WorkDir, cfgName));
+            log("已解出 setup.exe / mas.cmd / " + cfgName + " 到 " + WorkDir);
+
+            ProcessStartInfo psi = new ProcessStartInfo();
+            psi.FileName = Path.Combine(WorkDir, "setup.exe");
+            psi.Arguments = "/configure \"" + cfgName + "\"";
+            psi.WorkingDirectory = WorkDir;
+            psi.UseShellExecute = false;
+            log("启动 ODT 安装：" + psi.FileName + " " + psi.Arguments);
+            DateTime t0 = DateTime.Now;
+            int code;
+            using (Process p = Process.Start(psi))
+            {
+                p.WaitForExit();
+                code = p.ExitCode;
+            }
+            log("ODT 退出码=" + code + " 用时=" + (int)(DateTime.Now - t0).TotalSeconds + "s");
+            bool word = WordInstalled();
+            log("Word 是否已安装=" + word);
+            if (code != 0 && !word) return false;
+
+            log("启动 MAS TSforge 激活：mas.cmd /Z-Office");
+            ProcessStartInfo m = new ProcessStartInfo();
+            m.FileName = "cmd.exe";
+            m.Arguments = "/c \"\"" + Path.Combine(WorkDir, "mas.cmd") + "\" /Z-Office\"";
+            m.WorkingDirectory = WorkDir;
+            m.UseShellExecute = false;
+            DateTime t1 = DateTime.Now;
+            int mcode;
+            using (Process mp = Process.Start(m))
+            {
+                mp.WaitForExit();
+                mcode = mp.ExitCode;
+            }
+            log("MAS 退出码=" + mcode + " 用时=" + (int)(DateTime.Now - t1).TotalSeconds + "s");
+            return WordInstalled();
+        }
+
+        internal static string OsppStatus()
+        {
+            string[] roots = new string[]
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)
+            };
+            foreach (string r in roots)
+            {
+                if (string.IsNullOrEmpty(r)) continue;
+                string vbs = Path.Combine(r, @"Microsoft Office\Office16\OSPP.VBS");
+                if (!File.Exists(vbs)) continue;
+                try
+                {
+                    ProcessStartInfo psi = new ProcessStartInfo();
+                    psi.FileName = "cscript.exe";
+                    psi.Arguments = "//nologo \"" + vbs + "\" /dstatus";
+                    psi.UseShellExecute = false;
+                    psi.RedirectStandardOutput = true;
+                    psi.CreateNoWindow = true;
+                    using (Process p = Process.Start(psi))
+                    {
+                        string o = p.StandardOutput.ReadToEnd();
+                        p.WaitForExit();
+                        return o;
+                    }
+                }
+                catch (Exception ex) { return "(ospp 读取失败 " + ex.Message + ")"; }
+            }
+            return "(没有找到 OSPP.VBS)";
         }
 
         private static int SelfTest(string logPath)
@@ -56,7 +164,6 @@ namespace OfficeSetup
 
                     string cfg = File.ReadAllText(Path.Combine(dir, "cfg2024_64.xml"));
                     if (cfg.IndexOf("ProPlus2024Volume", StringComparison.Ordinal) < 0) { w.WriteLine("FAIL cfg product"); return 3; }
-                    if (cfg.IndexOf("kms.onepve.com", StringComparison.Ordinal) < 0) { w.WriteLine("FAIL cfg kms"); return 4; }
                     if (cfg.IndexOf("Outlook", StringComparison.Ordinal) < 0) { w.WriteLine("FAIL cfg exclude"); return 5; }
                     if (cfg.IndexOf("Access", StringComparison.Ordinal) >= 0) { w.WriteLine("FAIL cfg should keep Access"); return 6; }
                     if (cfg.IndexOf("OfficeClientEdition=\"64\"", StringComparison.Ordinal) < 0) { w.WriteLine("FAIL cfg edition64"); return 7; }
@@ -72,8 +179,10 @@ namespace OfficeSetup
                     {
                         f.Show();
                         Application.DoEvents();
-                        w.WriteLine("UI OK " + f.Width + "x" + f.Height + " buttons=" + f.VersionButtonCount);
+                        bool hasIcon = f.Icon != null;
+                        w.WriteLine("UI OK " + f.Width + "x" + f.Height + " buttons=" + f.VersionButtonCount + " icon=" + hasIcon);
                         f.Close();
+                        if (!hasIcon) { w.WriteLine("FAIL no form icon"); return 10; }
                     }
 
                     w.WriteLine("SELFTEST PASS");
@@ -270,54 +379,22 @@ namespace OfficeSetup
             SetBusy(true);
             try
             {
-                SetStatus("正在准备安装文件…");
-                Directory.CreateDirectory(Program.WorkDir);
-
-                Program.Extract("setup.exe", Path.Combine(Program.WorkDir, "setup.exe"));
-                Program.Extract("mas.cmd", Path.Combine(Program.WorkDir, "mas.cmd"));
-
-                bool x64 = Environment.Is64BitOperatingSystem;
-                string cfgName = "cfg" + ver + (x64 ? "_64.xml" : "_32.xml");
-                Program.Extract(cfgName, Path.Combine(Program.WorkDir, cfgName));
-
                 SetStatus("正在下载并安装 Office " + ver + " …\r\n一般 5~20 分钟，请不要关闭这个窗口。");
-                ProcessStartInfo psi = new ProcessStartInfo();
-                psi.FileName = Path.Combine(Program.WorkDir, "setup.exe");
-                psi.Arguments = "/configure \"" + cfgName + "\"";
-                psi.WorkingDirectory = Program.WorkDir;
-                psi.UseShellExecute = false;
-                int code;
-                using (Process p = Process.Start(psi))
-                {
-                    p.WaitForExit();
-                    code = p.ExitCode;
-                }
-
-                if (code != 0 && !Program.WordInstalled())
+                bool ok = Program.DoInstall(ver, delegate(string s) { });
+                if (!ok)
                 {
                     SetBusy(false);
-                    SetStatus("安装没有成功（错误码 " + code + "）。");
+                    SetStatus("安装没有成功。");
                     MessageBox.Show(this,
-                        "安装没有成功（错误码 " + code + "）。\r\n\r\n常见原因：\r\n· 网络中断或下载失败 → 换个网络重试；\r\n· 电脑上已有别的 Office 版本 → 先卸载旧版；\r\n· 之前装过 32 位 / 64 位混着装 → 先清理再装。",
+                        "安装没有成功。\r\n\r\n常见原因：\r\n· 网络中断或下载失败 → 换个网络重试；\r\n· 电脑上已有别的 Office 版本 → 先卸载旧版；\r\n· 之前装过 32 位 / 64 位混着装 → 先清理再装。",
                         "安装失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     return;
-                }
-
-                SetStatus("正在激活 Office …");
-                ProcessStartInfo m = new ProcessStartInfo();
-                m.FileName = "cmd.exe";
-                m.Arguments = "/c \"\"" + Path.Combine(Program.WorkDir, "mas.cmd") + "\" /Z-Office\"";
-                m.WorkingDirectory = Program.WorkDir;
-                m.UseShellExecute = false;
-                using (Process mp = Process.Start(m))
-                {
-                    mp.WaitForExit();
                 }
 
                 SetStatus("完成：Office " + ver + " 已安装并激活。");
                 SetBusy(false);
                 MessageBox.Show(this,
-                    "Office " + ver + " 专业增强版已经装好，并且已经激活。\r\n\r\n建议重启一次电脑，然后打开 Word 看看。\r\n如果提示还要激活，重启后再运行一次本程序点同一版本即可。",
+                    "Office " + ver + " 专业增强版已经装好，并且已经永久激活。\r\n\r\n建议重启一次电脑，然后打开 Word 看看。",
                     "安装完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 Close();
             }

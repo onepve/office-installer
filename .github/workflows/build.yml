@@ -44,6 +44,7 @@ jobs:
           $args = @(
             '/nologo', '/target:winexe', '/platform:anycpu', '/optimize+',
             '/win32manifest:src\app.manifest',
+            '/win32icon:assets\app.ico',
             '/out:build\OfficeInstaller.exe',
             '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll',
             '/resource:build\payload\setup.exe,setup.exe',
