@@ -103,7 +103,37 @@ namespace OfficeSetup
                 mcode = mp.ExitCode;
             }
             log("MAS 退出码=" + mcode + " 用时=" + (int)(DateTime.Now - t1).TotalSeconds + "s");
+            CloseOfficeDoneWindow(log);
             return WordInstalled();
+        }
+
+        // Office 装完会弹「一切已就绪！…关闭」窗口，属于 OfficeC2RClient 之类的外挂进程，
+        // 不关掉就会一直压在安装器上面。这里礼貌地发关闭消息（不是强杀）。
+        internal static void CloseOfficeDoneWindow(Action<string> log)
+        {
+            string[] names = new string[] { "OfficeC2RClient", "OfficeClickToRun", "setup", "AppVShNotify" };
+            foreach (string n in names)
+            {
+                Process[] ps;
+                try { ps = Process.GetProcessesByName(n); } catch { continue; }
+                foreach (Process p in ps)
+                {
+                    try
+                    {
+                        if (p.MainWindowHandle != IntPtr.Zero)
+                        {
+                            string t = "";
+                            try { t = p.MainWindowTitle; } catch { }
+                            if (t.IndexOf("Microsoft", StringComparison.OrdinalIgnoreCase) >= 0 || n == "OfficeC2RClient" || n == "OfficeClickToRun")
+                            {
+                                p.CloseMainWindow();
+                                log("关闭完成窗口：" + n + " 「" + t + "」");
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
         }
 
         internal static string OsppStatus()
@@ -391,6 +421,7 @@ namespace OfficeSetup
                     return;
                 }
 
+                Program.CloseOfficeDoneWindow(delegate(string s) { });
                 SetStatus("完成：Office " + ver + " 已安装并激活。");
                 SetBusy(false);
                 MessageBox.Show(this,
