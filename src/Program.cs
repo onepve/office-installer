@@ -107,33 +107,45 @@ namespace OfficeSetup
             return WordInstalled();
         }
 
-        // Office 装完会弹「一切已就绪！…关闭」窗口，属于 OfficeC2RClient 之类的外挂进程，
-        // 不关掉就会一直压在安装器上面。这里礼貌地发关闭消息（不是强杀）。
+        // Office 装完会弹「一切已就绪！…关闭」窗口（Office 后台进程弹的，不关就一直压在安装器上面）。
+        // 用 EnumWindows 找标题含关键字的顶层窗口，礼貌发 WM_CLOSE（不是强杀），最多等 45 秒。
+        internal delegate bool EnumWinProc(IntPtr hWnd, IntPtr lParam);
+        [DllImport("user32.dll")] static extern bool EnumWindows(EnumWinProc lpEnumFunc, IntPtr lParam);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr hWnd, StringBuilder sb, int max);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr w, IntPtr l);
+
         internal static void CloseOfficeDoneWindow(Action<string> log)
         {
-            string[] names = new string[] { "OfficeC2RClient", "OfficeClickToRun", "setup", "AppVShNotify" };
-            foreach (string n in names)
+            string[] keys = new string[] { "一切已就绪", "已就绪", "All set", "All done", "準備就緒", "准备就绪" };
+            DateTime deadline = DateTime.Now.AddSeconds(45);
+            bool closedAny = false;
+            while (DateTime.Now < deadline)
             {
-                Process[] ps;
-                try { ps = Process.GetProcessesByName(n); } catch { continue; }
-                foreach (Process p in ps)
+                bool hit = false;
+                EnumWindows(delegate(IntPtr h, IntPtr l)
                 {
-                    try
+                    if (!IsWindowVisible(h)) return true;
+                    StringBuilder sb = new StringBuilder(512);
+                    GetWindowTextW(h, sb, 512);
+                    string t = sb.ToString();
+                    if (t.Length == 0) return true;
+                    foreach (string k in keys)
                     {
-                        if (p.MainWindowHandle != IntPtr.Zero)
+                        if (t.IndexOf(k, StringComparison.OrdinalIgnoreCase) >= 0)
                         {
-                            string t = "";
-                            try { t = p.MainWindowTitle; } catch { }
-                            if (t.IndexOf("Microsoft", StringComparison.OrdinalIgnoreCase) >= 0 || n == "OfficeC2RClient" || n == "OfficeClickToRun")
-                            {
-                                p.CloseMainWindow();
-                                log("关闭完成窗口：" + n + " 「" + t + "」");
-                            }
+                            log("关闭 Office 完成窗口：「" + t + "」");
+                            PostMessageW(h, 0x0010, IntPtr.Zero, IntPtr.Zero); // WM_CLOSE
+                            hit = true;
+                            break;
                         }
                     }
-                    catch { }
-                }
+                    return true;
+                }, IntPtr.Zero);
+                if (hit) { closedAny = true; break; }
+                System.Threading.Thread.Sleep(2000);
             }
+            if (closedAny) System.Threading.Thread.Sleep(2000);
         }
 
         internal static string OsppStatus()
