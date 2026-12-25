@@ -49,6 +49,7 @@ jobs:
             '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll',
             '/resource:build\payload\setup.exe,setup.exe',
             '/resource:build\payload\mas.cmd,mas.cmd',
+            '/resource:src\act.cmd,act.cmd',
             '/resource:build\payload\cfg2019_32.xml,cfg2019_32.xml',
             '/resource:build\payload\cfg2019_64.xml,cfg2019_64.xml',
             '/resource:build\payload\cfg2021_32.xml,cfg2021_32.xml',

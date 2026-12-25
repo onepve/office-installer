@@ -47,7 +47,7 @@ namespace OfficeSetup
                 try
                 {
                     log("AUTO START ver=" + ver + " os=" + Environment.OSVersion.VersionString + " x64=" + Environment.Is64BitOperatingSystem);
-                    bool ok = DoInstall(ver, log);
+                    bool ok = DoInstall(ver, log, null);
                     log("OSPP 状态：\r\n" + OsppStatus());
                     log(ok ? "AUTO PASS" : "AUTO FAIL");
                     return ok ? 0 : 1;
@@ -61,7 +61,7 @@ namespace OfficeSetup
         }
 
         // 安装 + 激活的完整流程；返回是否成功（Word 装上了就算成功）
-        internal static bool DoInstall(string ver, Action<string> log)
+        internal static bool DoInstall(string ver, Action<string> log, Action<string> status)
         {
             Directory.CreateDirectory(WorkDir);
             Program.Extract("setup.exe", Path.Combine(WorkDir, "setup.exe"));
@@ -90,12 +90,14 @@ namespace OfficeSetup
             log("Word 是否已安装=" + word);
             if (code != 0 && !word) return false;
 
-            log("启动 MAS TSforge 激活：mas.cmd /Z-Office");
+            log("启动 MAS TSforge 激活：act.cmd " + ver);
+            if (status != null) status("正在激活 Office " + ver + " …\r\n会弹出一个黑窗口，跑完按任意键关掉它。");
+            Program.Extract("act.cmd", Path.Combine(WorkDir, "act.cmd"));
             ProcessStartInfo m = new ProcessStartInfo();
             m.FileName = "cmd.exe";
-            m.Arguments = "/c \"\"" + Path.Combine(WorkDir, "mas.cmd") + "\" /Z-Office\"";
+            m.Arguments = "/c \"\"" + Path.Combine(WorkDir, "act.cmd") + "\" " + ver + (status == null ? " /nopause" : "") + "\"";
             m.WorkingDirectory = WorkDir;
-            m.UseShellExecute = false;
+            m.UseShellExecute = true;
             DateTime t1 = DateTime.Now;
             int mcode;
             using (Process mp = Process.Start(m))
@@ -104,6 +106,7 @@ namespace OfficeSetup
                 mcode = mp.ExitCode;
             }
             log("MAS 退出码=" + mcode + " 用时=" + (int)(DateTime.Now - t1).TotalSeconds + "s");
+            log("OSPP 状态：\r\n" + OsppStatus());
             CloseOfficeDoneWindow(log);
             return WordInstalled();
         }
@@ -191,7 +194,7 @@ namespace OfficeSetup
                     Directory.CreateDirectory(dir);
                     string[] res = new string[]
                     {
-                        "setup.exe", "mas.cmd",
+                        "setup.exe", "mas.cmd", "act.cmd",
                         "cfg2019_32.xml", "cfg2019_64.xml",
                         "cfg2021_32.xml", "cfg2021_64.xml",
                         "cfg2024_32.xml", "cfg2024_64.xml"
@@ -216,6 +219,10 @@ namespace OfficeSetup
 
                     string mas = File.ReadAllText(Path.Combine(dir, "mas.cmd"), System.Text.Encoding.Default);
                     if (mas.IndexOf("/Z-Office", StringComparison.Ordinal) < 0) { w.WriteLine("FAIL mas arg"); return 9; }
+
+                    string act = File.ReadAllText(Path.Combine(dir, "act.cmd"), System.Text.Encoding.Default);
+                    if (act.IndexOf("/Z-Office", StringComparison.Ordinal) < 0) { w.WriteLine("FAIL act arg"); return 11; }
+                    if (act.IndexOf("pause", StringComparison.OrdinalIgnoreCase) < 0) { w.WriteLine("FAIL act pause"); return 12; }
 
                     Application.EnableVisualStyles();
                     using (MainForm f = new MainForm())
@@ -413,6 +420,17 @@ namespace OfficeSetup
 
         private void SetStatus(string text)
         {
+            _status.BackColor = Color.Transparent;
+            _status.ForeColor = Color.FromArgb(51, 65, 85);
+            _status.Text = text;
+            Application.DoEvents();
+        }
+
+        private void SetSuccess(string text)
+        {
+            _status.BackColor = Color.FromArgb(220, 252, 231);
+            _status.ForeColor = Color.FromArgb(22, 101, 52);
+            _status.Font = new Font("Microsoft YaHei", 10.5f, FontStyle.Bold);
             _status.Text = text;
             Application.DoEvents();
         }
@@ -423,7 +441,7 @@ namespace OfficeSetup
             try
             {
                 SetStatus("正在下载并安装 Office " + ver + " …\r\n一般 5~20 分钟，请不要关闭这个窗口。");
-                bool ok = Program.DoInstall(ver, delegate(string s) { });
+                bool ok = Program.DoInstall(ver, delegate(string s) { }, delegate(string s) { SetStatus(s); });
                 if (!ok)
                 {
                     SetBusy(false);
@@ -435,10 +453,10 @@ namespace OfficeSetup
                 }
 
                 Program.CloseOfficeDoneWindow(delegate(string s) { });
-                SetStatus("完成：Office " + ver + " 已安装并激活。");
+                SetSuccess("激活成功：Office " + ver + " 已经装好并激活。");
                 SetBusy(false);
                 MessageBox.Show(this,
-                    "Office " + ver + " 专业增强版已经装好，并且已经永久激活。\r\n\r\n建议重启一次电脑，然后打开 Word 看看。",
+                    "Office " + ver + " 专业增强版已经装好，并且已经激活。\r\n\r\n建议重启一次电脑，然后打开 Word 看看。",
                     "安装完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 Close();
             }
