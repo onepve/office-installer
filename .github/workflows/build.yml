@@ -1,0 +1,77 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 从站点取三份安装包，抽出 setup.exe / config / MAS
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          New-Item -ItemType Directory -Force -Path build\payload | Out-Null
+          foreach ($v in '2019','2021','2024') {
+            $zip = "build\$v.zip"
+            $ts = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            Invoke-WebRequest -Uri "https://office.onepve.com/$v.zip?t=$ts" -OutFile $zip -UseBasicParsing
+            Expand-Archive -Path $zip -DestinationPath "build\$v" -Force
+          }
+          $setup = Get-ChildItem build -Recurse -Filter setup.exe | Select-Object -First 1
+          Copy-Item $setup.FullName build\payload\setup.exe
+          $mas = Get-ChildItem build -Recurse -Filter MAS_AIO.cmd | Select-Object -First 1
+          Copy-Item $mas.FullName build\payload\mas.cmd
+          foreach ($v in '2019','2021','2024') {
+            $c64 = Get-ChildItem "build\$v" -Recurse -Filter config64.xml | Select-Object -First 1
+            $c32 = Get-ChildItem "build\$v" -Recurse -Filter config32.xml | Select-Object -First 1
+            Copy-Item $c64.FullName "build\payload\cfg${v}_64.xml"
+            Copy-Item $c32.FullName "build\payload\cfg${v}_32.xml"
+          }
+          Get-ChildItem build\payload | ForEach-Object { "{0} {1}" -f $_.Name, $_.Length }
+
+      - name: 编译（.NET Framework 4.8 csc）
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          if (-not (Test-Path $csc)) { throw "csc not found: $csc" }
+          $args = @(
+            '/nologo', '/target:winexe', '/platform:anycpu', '/optimize+',
+            '/win32manifest:src\app.manifest',
+            '/out:build\OfficeInstaller.exe',
+            '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll',
+            '/resource:build\payload\setup.exe,setup.exe',
+            '/resource:build\payload\mas.cmd,mas.cmd',
+            '/resource:build\payload\cfg2019_32.xml,cfg2019_32.xml',
+            '/resource:build\payload\cfg2019_64.xml,cfg2019_64.xml',
+            '/resource:build\payload\cfg2021_32.xml,cfg2021_32.xml',
+            '/resource:build\payload\cfg2021_64.xml,cfg2021_64.xml',
+            '/resource:build\payload\cfg2024_32.xml,cfg2024_32.xml',
+            '/resource:build\payload\cfg2024_64.xml,cfg2024_64.xml',
+            'src\Program.cs'
+          )
+          & $csc @args
+          if ($LASTEXITCODE -ne 0) { throw "csc failed: $LASTEXITCODE" }
+          Get-ChildItem build\OfficeInstaller.exe | ForEach-Object { "{0} {1} bytes" -f $_.Name, $_.Length }
+          "{0}" -f (Get-FileHash build\OfficeInstaller.exe -Algorithm MD5).Hash.ToLower()
+
+      - name: 自检（资源解包 + 界面能否建起来）
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'selftest.log'
+          $p = Start-Process -FilePath 'build\OfficeInstaller.exe' -ArgumentList '/selftest', $log -PassThru -Wait
+          if (Test-Path $log) { Get-Content $log } else { Write-Host 'no log file' }
+          Write-Host "exit=$($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "selftest failed: $($p.ExitCode)" }
+          if (-not (Test-Path $log) -or -not (Select-String -Path $log -Pattern 'SELFTEST PASS' -Quiet)) { throw 'selftest log missing PASS' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OfficeInstaller
+          path: build/OfficeInstaller.exe
